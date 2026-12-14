@@ -69,7 +69,7 @@ button[disabled]{opacity:.45}
 .res .rn{display:block;font-weight:700;font-size:15.5px;word-break:break-word;line-height:1.35}
 .res .rm{display:block;font-size:12.5px;color:var(--muted);line-height:1.3;margin-top:2px}
 .res .rp{font-size:13px;font-weight:700;color:var(--gold);white-space:nowrap}
-.item{display:flex;gap:10px;align-items:flex-start;padding:11px 0;border-bottom:1px dashed var(--line)}
+.item{display:block;padding:11px 0;border-bottom:1px dashed var(--line)}
 .item:last-child{border-bottom:0}
 .item-main{flex:1;min-width:0}
 .item-name{font-weight:800;font-size:15.5px;word-break:break-word}
@@ -82,6 +82,15 @@ button[disabled]{opacity:.45}
 .qtybox{text-align:center;min-width:64px}
 .qtybox b{display:block;font-size:18px;line-height:1.1}
 .qtybox span{font-size:11px;color:var(--muted)}
+.item-top{display:flex;gap:10px;align-items:flex-start}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin-top:9px;
+  background:#faf7f2;border:1px solid var(--line);border-radius:10px;padding:5px 4px}
+.stat{text-align:center;min-width:0;padding:1px 0}
+.stat span{display:block;font-size:10px;color:var(--muted);line-height:1.25;white-space:nowrap}
+.stat b{display:block;font-size:13.5px;font-weight:800;line-height:1.25;overflow:hidden;text-overflow:ellipsis}
+.stat.rem{background:#fff;border:1px solid #e6d3ac;border-radius:8px;box-shadow:0 1px 2px rgba(166,124,46,.12)}
+.stat.rem span{color:#6b4f16;font-weight:800}
+.stat.rem b{font-size:18px;color:var(--gold)}
 .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
 .acts button{min-height:36px;padding:4px 10px;font-size:13px;border-radius:8px}
 .line{border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:8px;background:#fff}
@@ -160,6 +169,10 @@ button[disabled]{opacity:.45}
   #view-data .card{margin-bottom:0}
   #view-data .card:nth-last-child(-n+2){grid-column:1 / -1}
   #itemsList{display:grid;grid-template-columns:1fr 1fr;gap:0 26px}
+  .stats{max-width:400px;gap:8px;padding:6px 6px}
+  .stat span{font-size:11px}
+  .stat b{font-size:15px}
+  .stat.rem b{font-size:19px}
   .kpis{grid-template-columns:repeat(4,1fr)}
   .card{padding:16px}
   .tabbar{left:50%;transform:translateX(-50%);width:min(760px,100%);bottom:14px;
@@ -499,6 +512,40 @@ function loadDB(){
   if (!db.meta || typeof db.meta !== 'object') db.meta = { seq: 0 };
   if (typeof db.meta.seq !== 'number') db.meta.seq = 0;
   migrateUnits();
+  ensureCounters();
+}
+
+/* عدّادات كل صنف: الوارد = الكمية الابتدائية + التوريدات، توريد، مُباع، والمتبقي هو qty.
+   تُحفظ مع الصنف وتُحدَّث عند الإضافة والتوريد والبيع والتعديل اليدوي، ولا تُحسب من السجل عند كل رسم. */
+function ensureCounters(){
+  var todo = [];
+  db.items.forEach(function(it){
+    if (typeof it.addedQty === 'number' && typeof it.suppliedQty === 'number' && typeof it.soldQty === 'number') return;
+    var sold = 0, sup = 0, add = 0, edits = 0, seen = false;
+    db.log.forEach(function(r){
+      if (r.itemId !== it.id) return;
+      if (r.type === 'sale'){ sold += Math.abs(num(r.delta)); seen = true; }
+      else if (r.type === 'supply'){ sup += num(r.delta); seen = true; }
+      else if (r.type === 'add'){ add += num(r.delta); seen = true; }
+      else if (r.type === 'edit' && r.delta !== null && r.delta !== undefined){ edits += num(r.delta); seen = true; }
+    });
+    var added = round2(add + sup + edits);
+    var consistent = seen && added >= 0 && sold >= 0 && sup >= 0 &&
+                     Math.abs((added - sold) - num(it.qty)) < 0.01;
+    if (consistent){
+      it.addedQty = added; it.suppliedQty = round2(sup); it.soldQty = round2(sold);
+    } else {
+      it.addedQty = round2(num(it.qty)); it.suppliedQty = 0; it.soldQty = 0;
+      todo.push(it);
+    }
+  });
+  if (todo.length){
+    todo.forEach(function(it){
+      logAdd('edit', it, null, it.qty, 'أرقام ابتدائية: الوارد = المتبقي، بلا توريد أو بيع مسجّل');
+    });
+  }
+  writeKey(K.items, db.items);
+  writeKey(K.log, db.log);
 }
 
 /* الوحدات القديمة (متر/كيلو/لتر) تُحوّل إلى «قطعة» بلا فقدان أي بيانات أخرى */
@@ -754,6 +801,7 @@ function saveSale(){
     var it = itemById(ln.itemId);
     if (!it) return;
     it.qty = round2(num(it.qty) - num(ln.qty));
+    it.soldQty = round2(num(it.soldQty) + num(ln.qty));
     it.updatedAt = Date.now();
     logAdd('sale', it, -num(ln.qty), it.qty, 'فاتورة رقم ' + inv.no);
   });
@@ -936,18 +984,25 @@ function renderItemsList(){
   list.forEach(function(it){
     var q = num(it.qty), m = num(it.min);
     var row = h('div', { class: 'item' },
-      h('div', { class: 'item-main' },
-        h('div', { class: 'item-name' }, it.name, stockBadge(it)),
-        h('div', { class: 'item-meta', text: 'السعر: ' + egp(it.price) + ' / ' + (it.unit || 'قطعة') +
-          (m > 0 ? '  •  حد التنبيه: ' + fmt(m) : '') }),
-        it.note ? h('div', { class: 'item-note', text: it.note }) : null,
-        h('div', { class: 'acts' },
-          h('button', { type: 'button', onclick: function(){ openItemForm(it); } }, 'تعديل'),
-          h('button', { type: 'button', onclick: function(){ openItemLog(it); } }, 'سجل الحركة'),
-          h('button', { type: 'button', class: 'btn-danger', onclick: function(){ deleteItem(it); } }, 'حذف')
+      h('div', { class: 'item-top' },
+        h('div', { class: 'item-main' },
+          h('div', { class: 'item-name' }, it.name, stockBadge(it)),
+          h('div', { class: 'item-meta', text: 'السعر: ' + egp(it.price) + ' / ' + (it.unit || 'قطعة') +
+            (m > 0 ? '  •  حد التنبيه: ' + fmt(m) : '') }),
+          it.note ? h('div', { class: 'item-note', text: it.note }) : null
         )
       ),
-      h('div', { class: 'qtybox' }, h('span', { text: 'المتبقي' }), h('b', { text: fmt(q) }), h('span', { text: it.unit || 'قطعة' }))
+      h('div', { class: 'stats' },
+        h('div', { class: 'stat' }, h('span', { text: 'الوارد' }), h('b', { text: fmt(it.addedQty) })),
+        h('div', { class: 'stat' }, h('span', { text: 'توريد' }), h('b', { text: fmt(it.suppliedQty) })),
+        h('div', { class: 'stat' }, h('span', { text: 'مُباع' }), h('b', { text: fmt(it.soldQty) })),
+        h('div', { class: 'stat rem' }, h('span', { text: 'المتبقي' }), h('b', { text: fmt(q) }))
+      ),
+      h('div', { class: 'acts' },
+        h('button', { type: 'button', onclick: function(){ openItemForm(it); } }, 'تعديل'),
+        h('button', { type: 'button', onclick: function(){ openItemLog(it); } }, 'سجل الحركة'),
+        h('button', { type: 'button', class: 'btn-danger', onclick: function(){ deleteItem(it); } }, 'حذف')
+      )
     );
     box.appendChild(row);
   });
@@ -1011,7 +1066,8 @@ function openItemForm(existing){
       var newItem = {
         id: uid(), name: name, unit: unit, price: round2(num(priceIn.value)),
         qty: round2(num(qtyIn.value)), min: round2(num(minIn.value)),
-        note: String(noteIn.value || '').trim(), createdAt: Date.now(), updatedAt: Date.now()
+        note: String(noteIn.value || '').trim(), createdAt: Date.now(), updatedAt: Date.now(),
+        addedQty: round2(num(qtyIn.value)), suppliedQty: 0, soldQty: 0
       };
       db.items.push(newItem);
       logAdd('add', newItem, newItem.qty, newItem.qty, '');
@@ -1033,6 +1089,8 @@ function openItemForm(existing){
     if (round2(it.min) !== round2(num(minIn.value))) changes.push('حد التنبيه');
     it.name = name; it.unit = unit; it.price = round2(num(priceIn.value));
     it.qty = round2(num(qtyIn.value)); it.min = round2(num(minIn.value));
+    it.addedQty = round2(num(it.addedQty) + (it.qty - beforeQty));
+    if (num(it.addedQty) < 0) it.addedQty = 0;
     it.note = String(noteIn.value || '').trim();
     it.updatedAt = Date.now();
     logAdd('edit', it, round2(it.qty - beforeQty), it.qty, changes.length ? 'تعديل: ' + changes.join('، ') : 'تعديل');
@@ -1124,6 +1182,8 @@ function renderSupPanel(){
     var q = round2(num(qtyIn.value));
     if (q <= 0){ toast('اكتب الكمية المضافة'); qtyIn.focus(); return; }
     it.qty = round2(num(it.qty) + q);
+    it.addedQty = round2(num(it.addedQty) + q);
+    it.suppliedQty = round2(num(it.suppliedQty) + q);
     it.updatedAt = Date.now();
     var when = dateIn.value ? new Date(dateIn.value + 'T12:00:00').toISOString() : new Date().toISOString();
     db.supplies.unshift({ id: uid(), ts: Date.now(), date: when, itemId: it.id, name: it.name,
@@ -1394,7 +1454,7 @@ function confirmRestore(items, invoices, supplies, logs, meta){
 }
 
 function normalizeItem(it){
-  return {
+  var out = {
     id: it.id || uid(),
     name: String(it.name || 'بلا اسم'),
     unit: String(it.unit || 'قطعة'),
@@ -1405,6 +1465,10 @@ function normalizeItem(it){
     createdAt: it.createdAt || Date.now(),
     updatedAt: it.updatedAt || Date.now()
   };
+  if (typeof it.addedQty === 'number') out.addedQty = round2(it.addedQty);
+  if (typeof it.suppliedQty === 'number') out.suppliedQty = round2(it.suppliedQty);
+  if (typeof it.soldQty === 'number') out.soldQty = round2(it.soldQty);
+  return out;
 }
 
 function doRestore(items, invoices, supplies, logs, meta){
@@ -1418,6 +1482,7 @@ function doRestore(items, invoices, supplies, logs, meta){
   if (typeof db.meta.seq !== 'number'){
     db.meta.seq = db.invoices.reduce(function(m, i){ return Math.max(m, num(i.no)); }, 0);
   }
+  ensureCounters();
   commit();
   cart = []; supItemId = ''; lastInvoiceId = '';
   $('#sellSearch').value = ''; $('#sellCustomer').value = ''; $('#sellDiscount').value = '';
