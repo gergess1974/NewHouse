@@ -79,6 +79,15 @@ button[disabled]{opacity:.45}
 .b-ok{background:var(--ok-soft);color:var(--ok)}
 .b-warn{background:var(--warn-soft);color:var(--warn)}
 .b-out{background:var(--danger-soft);color:var(--danger)}
+.b-init{background:#efe9dc;color:#7a6a4f}
+.rep-note{font-size:12.5px;color:var(--muted);line-height:1.6;padding:6px 2px 0}
+#repStock .badge{font-size:10px;padding:1px 6px;margin-inline-start:4px}
+.rep-tot{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;border-top:1px solid var(--line);margin-top:8px;padding-top:8px}
+.rep-tot div{display:flex;flex-direction:column;gap:1px;min-width:0}
+.rep-tot div:nth-child(2){text-align:center}
+.rep-tot div:nth-child(3){text-align:left}
+.rep-tot span{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rep-tot b{font-size:18px;font-weight:900;line-height:1.25}
 .qtybox{text-align:center;min-width:64px}
 .qtybox b{display:block;font-size:18px;line-height:1.1}
 .qtybox span{font-size:11px;color:var(--muted)}
@@ -207,6 +216,8 @@ button[disabled]{opacity:.45}
 .pr-tot div{display:flex;justify-content:space-between;padding:4px 0;font-size:11.5pt}
 .pr-tot div.grand{border-top:2px solid #111;margin-top:4px;padding-top:6px;font-weight:800;font-size:13pt}
 .pr-foot{margin-top:18px;text-align:center;font-size:10.5pt;color:#333;border-top:1px dashed #999;padding-top:8px}
+.pr-note{font-size:9.5pt;color:#444;margin-top:6px;line-height:1.5}
+.pr-init{font-weight:800}
 .pr-title{font-size:15pt;font-weight:800;text-align:center;margin:0 0 8px}
 .pr-a5{font-size:9.5pt}
 .pr-a5 .pr-head{padding-bottom:5px;margin-bottom:7px}
@@ -536,6 +547,7 @@ function ensureCounters(){
       it.addedQty = added; it.suppliedQty = round2(sup); it.soldQty = round2(sold);
     } else {
       it.addedQty = round2(num(it.qty)); it.suppliedQty = 0; it.soldQty = 0;
+      it.initFigures = true;
       todo.push(it);
     }
   });
@@ -546,6 +558,17 @@ function ensureCounters(){
   }
   writeKey(K.items, db.items);
   writeKey(K.log, db.log);
+}
+
+/* هل أرقام الصنف ابتدائية (بلا سجل بيع أو توريد)؟ يُحفظ العلم مع الصنف،
+   وللأصناف التي رُحّلت قبل إضافة العلم نستدل بسطر السجل الذي كتبه الترحيل. */
+function isInitialFigures(it){
+  if (it.initFigures) return true;
+  for (var i = 0; i < db.log.length; i++){
+    var r = db.log[i];
+    if (r.itemId === it.id && r.type === 'edit' && String(r.note || '').indexOf('أرقام ابتدائية') === 0) return true;
+  }
+  return false;
 }
 
 /* الوحدات القديمة (متر/كيلو/لتر) تُحوّل إلى «قطعة» بلا فقدان أي بيانات أخرى */
@@ -907,7 +930,8 @@ function printInvoice(invId){
 }
 
 function printStockReport(){
-  var totalValue = 0, rows = db.items.slice().sort(function(a, b){
+  var totOrig = 0, totSold = 0, totRem = 0, anyInit = false;
+  var rows = db.items.slice().sort(function(a, b){
     return String(a.name).localeCompare(String(b.name), 'ar');
   });
   var pa = $('#printArea');
@@ -915,16 +939,18 @@ function printStockReport(){
   setPageSize('A4', '12mm');
   var tb = h('tbody');
   rows.forEach(function(it, i){
-    var val = Math.max(0, num(it.qty)) * num(it.price);
-    totalValue += val;
+    var init = isInitialFigures(it);
+    if (init) anyInit = true;
+    var orig = num(it.addedQty), sold = num(it.soldQty), rem = num(it.qty);
+    totOrig += orig; totSold += sold; totRem += rem;
     tb.appendChild(h('tr', null,
       h('td', { text: String(i + 1) }),
-      h('td', { text: it.name }),
+      h('td', null, it.name, init ? h('span', { class: 'pr-init', text: ' *' }) : null),
       h('td', { text: it.unit || '' }),
-      h('td', { class: 'n', text: fmt(it.qty) }),
-      h('td', { class: 'n', text: fmt(it.price) }),
-      h('td', { class: 'n', text: fmt(val) }),
-      h('td', { class: 'n', text: num(it.qty) <= 0 ? 'نفد' : (num(it.qty) <= num(it.min) ? 'تحت الحد' : '') })
+      h('td', { class: 'n', text: fmt(orig) }),
+      h('td', { class: 'n', text: fmt(sold) }),
+      h('td', { class: 'n', text: fmt(rem) }),
+      h('td', { class: 'n', text: num(it.qty) <= 0 ? 'نفد' : (num(it.min) > 0 && num(it.qty) <= num(it.min) ? 'تحت الحد' : '') })
     ));
   });
   pa.appendChild(h('div', { class: 'pr-doc' },
@@ -937,19 +963,23 @@ function printStockReport(){
       h('div', { text: 'عدد الأصناف: ' + db.items.length })),
     h('table', { class: 'pr-table' },
       h('thead', null, h('tr', null,
-        h('th', { style: 'width:34px', text: 'م' }),
+        h('th', { style: 'width:40px', text: 'م' }),
         h('th', { text: 'الصنف' }),
         h('th', { style: 'width:70px', text: 'الوحدة' }),
-        h('th', { class: 'n', style: 'width:64px', text: 'الكمية' }),
-        h('th', { class: 'n', style: 'width:90px', text: 'السعر' }),
-        h('th', { class: 'n', style: 'width:100px', text: 'القيمة' }),
-        h('th', { class: 'n', style: 'width:80px', text: 'الحالة' })
+        h('th', { class: 'n', style: 'width:96px', text: 'الكمية الأصلية' }),
+        h('th', { class: 'n', style: 'width:76px', text: 'مُباع' }),
+        h('th', { class: 'n', style: 'width:80px', text: 'المتبقي' }),
+        h('th', { class: 'n', style: 'width:76px', text: 'الحالة' })
       )),
       tb
     ),
     h('div', { class: 'pr-tot' },
-      h('div', { class: 'grand' }, h('span', { text: 'إجمالي قيمة المخزون' }), h('span', { text: fmt(totalValue) + ' ج.م' }))
+      h('div', null, h('span', { text: 'مجموع الكمية الأصلية' }), h('span', { text: fmt(totOrig) })),
+      h('div', null, h('span', { text: 'مجموع مُباع' }), h('span', { text: fmt(totSold) })),
+      h('div', { class: 'grand' }, h('span', { text: 'مجموع المتبقي' }), h('span', { text: fmt(totRem) }))
     ),
+    anyInit ? h('div', { class: 'pr-note', text: '* أرقام ابتدائية: بلا سجل بيع أو توريد، فمُباعه 0 والمتبقي = رصيده الحالي.' }) : null,
+    h('div', { class: 'pr-note', text: 'المجاميع تجمع الكميات كما هي، حتى لو اختلفت وحدات الأصناف.' }),
     h('div', { class: 'pr-foot', text: SHOP_DED })
   ));
   openPrint();
@@ -1257,35 +1287,47 @@ function renderReports(){
   kpis.appendChild(kpi('مبيعات اليوم', egp(todaySum) + ' (' + todayCount + ')'));
   kpis.appendChild(kpi('مبيعات الشهر', egp(monthSum) + ' (' + monthCount + ')'));
 
-  // جدول الجرد
+  // جدول الجرد: الصنف | مُباع | المتبقي
   var stock = $('#repStock');
   stock.textContent = '';
   if (!db.items.length){
     stock.appendChild(h('div', { class: 'empty', text: 'لا أصناف بعد.' }));
   } else {
+    var totOrig = 0, totSold = 0, totRem = 0, anyInit = false;
     var tbl = h('table', { class: 'tbl' },
       h('thead', null, h('tr', null,
         h('th', { text: 'الصنف' }),
-        h('th', { class: 'n', text: 'الكمية' }),
-        h('th', { class: 'n', text: 'السعر' }),
-        h('th', { class: 'n', text: 'القيمة' })
+        h('th', { class: 'n', text: 'الكمية الأصلية' }),
+        h('th', { class: 'n', text: 'مُباع' }),
+        h('th', { class: 'n', text: 'المتبقي' })
       ))
     );
     var tb = h('tbody');
     db.items.slice().sort(function(a, b){
       return String(a.name).localeCompare(String(b.name), 'ar');
     }).forEach(function(it){
+      var init = isInitialFigures(it);
+      if (init) anyInit = true;
+      var orig = num(it.addedQty), sold = num(it.soldQty), rem = num(it.qty);
+      totOrig += orig; totSold += sold; totRem += rem;
       tb.appendChild(h('tr', null,
-        h('td', null, it.name, stockBadge(it)),
-        h('td', { class: 'n', text: fmt(it.qty) + ' ' + (it.unit || '') }),
-        h('td', { class: 'n', text: fmt(it.price) }),
-        h('td', { class: 'n', text: fmt(Math.max(0, num(it.qty)) * num(it.price)) })
+        h('td', null, it.name, stockBadge(it),
+          init ? h('span', { class: 'badge b-init', text: 'ابتدائي' }) : null),
+        h('td', { class: 'n', text: fmt(orig) }),
+        h('td', { class: 'n', text: fmt(sold) }),
+        h('td', { class: 'n' }, h('b', { text: fmt(rem) }))
       ));
     });
     tbl.appendChild(tb);
     stock.appendChild(tbl);
-    stock.appendChild(h('div', { class: 'totals net' },
-      h('span', { text: 'إجمالي قيمة المخزون' }), h('span', { text: egp(stockValue) })));
+    stock.appendChild(h('div', { class: 'rep-tot' },
+      h('div', null, h('span', { text: 'الكمية الأصلية' }), h('b', { text: fmt(totOrig) })),
+      h('div', null, h('span', { text: 'مُباع' }), h('b', { text: fmt(totSold) })),
+      h('div', null, h('span', { text: 'المتبقي' }), h('b', { text: fmt(totRem) }))));
+    if (anyInit) stock.appendChild(h('div', { class: 'rep-note',
+      text: '«ابتدائي»: صنف بلا سجل بيع أو توريد، فمُباعه 0 والمتبقي = رصيده الحالي.' }));
+    stock.appendChild(h('div', { class: 'rep-note',
+      text: 'المجاميع تجمع الكميات كما هي، حتى لو اختلفت وحدات الأصناف.' }));
   }
 
   // الأكثر بيعاً هذا الشهر
@@ -1468,6 +1510,7 @@ function normalizeItem(it){
   if (typeof it.addedQty === 'number') out.addedQty = round2(it.addedQty);
   if (typeof it.suppliedQty === 'number') out.suppliedQty = round2(it.suppliedQty);
   if (typeof it.soldQty === 'number') out.soldQty = round2(it.soldQty);
+  if (it.initFigures) out.initFigures = true;
   return out;
 }
 
