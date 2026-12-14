@@ -1,7 +1,7 @@
 /* محلات نيوهاوس — عامل الخدمة (offline)
    ملاحظة مهمة: كل الكاشات الخاصة بهذا التطبيق تبدأ بـ newhouse- فقط،
    ولا يمس أي كاش يخص تطبيقاً آخر على نفس النطاق. */
-var CACHE = 'newhouse-v5';
+var CACHE = 'newhouse-v6';
 var FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable.png'];
 
 self.addEventListener('install', function (e) {
